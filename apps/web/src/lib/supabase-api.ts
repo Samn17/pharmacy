@@ -152,6 +152,10 @@ export async function supabaseApiFetch<T>(path: string, options: RequestInit = {
       throw new Error('Account deactivated');
     }
 
+    if (profile && authUser.email && profile.email !== authUser.email) {
+      await sb.from('profiles').update({ email: authUser.email }).eq('id', authUser.id);
+    }
+
     const roleObj = Array.isArray(profile?.roles) ? profile?.roles[0] : profile?.roles;
     const roleCode = roleObj?.code || 'OWNER';
     return {
@@ -159,6 +163,7 @@ export async function supabaseApiFetch<T>(path: string, options: RequestInit = {
       username: profile?.username || authUser.email?.split('@')[0] || 'owner',
       fullName: profile?.full_name || authUser.email?.split('@')[0] || 'Store Owner',
       email: authUser.email || '',
+      pendingEmail: authUser.new_email || null,
       phone: profile?.phone || null,
       roleCode,
       roleName: roleObj?.name || 'Owner / Super Admin',
@@ -172,9 +177,94 @@ export async function supabaseApiFetch<T>(path: string, options: RequestInit = {
   }
 
   if (pathname === '/auth/change-password' && method === 'POST') {
-    const { error } = await sb.auth.updateUser({ password: body.newPassword });
+    if (!body.newPassword || String(body.newPassword).length < 8) {
+      throw new Error('New password must be at least 8 characters');
+    }
+    const { data: uData, error: uErr } = await sb.auth.getUser();
+    throwIfError(uErr);
+    const currentEmail = uData.user?.email;
+    if (!currentEmail) throw new Error('Not authenticated');
+
+    if (body.currentPassword !== undefined) {
+      if (!body.currentPassword) throw new Error('Current password is required');
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+      if (!url || !key) throw new Error('Supabase configuration missing');
+      const verifier = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+      const { error: verErr } = await verifier.auth.signInWithPassword({
+        email: currentEmail,
+        password: String(body.currentPassword),
+      });
+      if (verErr) throw new Error('Current password is incorrect');
+    }
+
+    const { error } = await sb.auth.updateUser({ password: String(body.newPassword) });
     throwIfError(error);
-    return { message: 'Password updated successfully. Please sign in again.' } as T;
+    await logAudit(sb, 'CHANGE_PASSWORD', 'AUTH', uData.user?.id);
+    return { message: 'Password updated successfully.' } as T;
+  }
+
+  if (pathname === '/auth/change-email' && method === 'POST') {
+    const newEmail = String(body.newEmail || '').trim().toLowerCase();
+    const currentPassword = String(body.currentPassword || '');
+    if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+      throw new Error('Please enter a valid email address');
+    }
+    if (!currentPassword) {
+      throw new Error('Current password is required to change login email');
+    }
+
+    const { data: uData, error: uErr } = await sb.auth.getUser();
+    throwIfError(uErr);
+    const authUser = uData.user;
+    if (!authUser?.email) throw new Error('Not authenticated');
+    if (authUser.email.toLowerCase() === newEmail) {
+      throw new Error('New email must be different from your current login email');
+    }
+
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+    if (!url || !key) throw new Error('Supabase configuration missing');
+    const verifier = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
+    const { error: verErr } = await verifier.auth.signInWithPassword({
+      email: authUser.email,
+      password: currentPassword,
+    });
+    if (verErr) throw new Error('Current password is incorrect');
+
+    const rawBase = (process.env.NEXT_PUBLIC_BASE_PATH || '').trim().replace(/^\/+|\/+$/g, '');
+    const basePath = rawBase ? `/${rawBase}` : '';
+    const emailRedirectTo =
+      typeof window !== 'undefined' ? `${window.location.origin}${basePath}/login/` : undefined;
+
+    const { data: updated, error: updErr } = await sb.auth.updateUser(
+      { email: newEmail },
+      emailRedirectTo ? { emailRedirectTo } : undefined,
+    );
+    throwIfError(updErr);
+
+    const isPending =
+      Boolean(updated.user?.new_email) ||
+      updated.user?.email?.toLowerCase() !== newEmail;
+
+    if (!isPending) {
+      await sb.from('profiles').update({ email: newEmail }).eq('id', authUser.id);
+      await logAudit(sb, 'CHANGE_EMAIL', 'AUTH', authUser.id, { newEmail });
+      return {
+        pendingVerification: false,
+        currentEmail: newEmail,
+        newEmail,
+        message: `Login email updated to ${newEmail}.`,
+      } as T;
+    }
+
+    await logAudit(sb, 'REQUEST_EMAIL_CHANGE', 'AUTH', authUser.id, { newEmail });
+    return {
+      pendingVerification: true,
+      currentEmail: authUser.email,
+      newEmail,
+      message: `Verification email sent to ${newEmail}. Confirm the link in your inbox (and current email if required) before signing in with the new email.`,
+    } as T;
   }
 
   if (pathname === '/auth/forgot-password' && method === 'POST') {

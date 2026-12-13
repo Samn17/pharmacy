@@ -11,6 +11,7 @@ export interface StaffUser {
   username: string;
   fullName: string;
   email: string;
+  pendingEmail?: string | null;
   phone: string | null;
   roleCode: string;
   roleName: string;
