@@ -1,0 +1,24 @@
+{
+  "name": "sehatplus-pharmacy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Premium Glassmorphism Medical Store & Future-Ready Pharmacy Management System",
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"@pharmacy/*\" dev",
+    "dev:web": "pnpm --filter @pharmacy/web dev",
+    "dev:api": "pnpm --filter @pharmacy/api start:dev",
+    "build": "pnpm --filter @pharmacy/shared build && pnpm --filter @pharmacy/api build && pnpm --filter @pharmacy/web build",
+    "build:pages": "node -e \"process.env.GITHUB_PAGES='true'; require('child_process').execSync('pnpm --filter @pharmacy/shared build && pnpm --filter @pharmacy/web build', { stdio: 'inherit', env: process.env })\"",
+    "lint": "pnpm -r lint",
+    "db:generate": "pnpm --filter @pharmacy/api prisma:generate",
+    "db:migrate": "pnpm --filter @pharmacy/api prisma:migrate",
+    "db:seed": "pnpm --filter @pharmacy/api prisma:seed",
+    "db:studio": "pnpm --filter @pharmacy/api prisma:studio",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}
