@@ -177,29 +177,44 @@ export async function supabaseApiFetch<T>(path: string, options: RequestInit = {
   }
 
   if (pathname === '/auth/change-password' && method === 'POST') {
-    if (!body.newPassword || String(body.newPassword).length < 8) {
+    const newPassword = String(body.newPassword || '');
+    if (newPassword.length < 8) {
       throw new Error('New password must be at least 8 characters');
     }
     const { data: uData, error: uErr } = await sb.auth.getUser();
     throwIfError(uErr);
     const currentEmail = uData.user?.email;
-    if (!currentEmail) throw new Error('Not authenticated');
+    if (!currentEmail) throw new Error('Session expired. Please sign in again.');
 
     if (body.currentPassword !== undefined) {
-      if (!body.currentPassword) throw new Error('Current password is required');
+      const curr = String(body.currentPassword || '');
+      if (!curr) throw new Error('Current password is required');
+      if (curr === newPassword) {
+        throw new Error('New password must be different from your current password');
+      }
       const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
       const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
       if (!url || !key) throw new Error('Supabase configuration missing');
       const verifier = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
       const { error: verErr } = await verifier.auth.signInWithPassword({
         email: currentEmail,
-        password: String(body.currentPassword),
+        password: curr,
       });
-      if (verErr) throw new Error('Current password is incorrect');
+      if (verErr) {
+        if (verErr.message.toLowerCase().includes('rate limit')) {
+          throw new Error('Too many verification attempts. Please wait a minute and try again.');
+        }
+        throw new Error('Current password is incorrect. Please check your current password and try again.');
+      }
     }
 
-    const { error } = await sb.auth.updateUser({ password: String(body.newPassword) });
-    throwIfError(error);
+    const { error } = await sb.auth.updateUser({ password: newPassword });
+    if (error) {
+      if (error.message.toLowerCase().includes('rate limit')) {
+        throw new Error('Rate limit reached. Please wait a few minutes before trying again.');
+      }
+      throw new Error(error.message);
+    }
     await logAudit(sb, 'CHANGE_PASSWORD', 'AUTH', uData.user?.id);
     return { message: 'Password updated successfully.' } as T;
   }
@@ -217,9 +232,14 @@ export async function supabaseApiFetch<T>(path: string, options: RequestInit = {
     const { data: uData, error: uErr } = await sb.auth.getUser();
     throwIfError(uErr);
     const authUser = uData.user;
-    if (!authUser?.email) throw new Error('Not authenticated');
+    if (!authUser?.email) throw new Error('Session expired. Please sign in again.');
     if (authUser.email.toLowerCase() === newEmail) {
       throw new Error('New email must be different from your current login email');
+    }
+    if (authUser.new_email && authUser.new_email.toLowerCase() === newEmail) {
+      throw new Error(
+        `A verification email was already sent to ${newEmail}. Please check your inbox and spam folder.`,
+      );
     }
 
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -230,7 +250,12 @@ export async function supabaseApiFetch<T>(path: string, options: RequestInit = {
       email: authUser.email,
       password: currentPassword,
     });
-    if (verErr) throw new Error('Current password is incorrect');
+    if (verErr) {
+      if (verErr.message.toLowerCase().includes('rate limit')) {
+        throw new Error('Too many verification attempts. Please wait a minute and try again.');
+      }
+      throw new Error('Current password is incorrect. Please check your current password and try again.');
+    }
 
     const rawBase = (process.env.NEXT_PUBLIC_BASE_PATH || '').trim().replace(/^\/+|\/+$/g, '');
     const basePath = rawBase ? `/${rawBase}` : '';
@@ -241,7 +266,14 @@ export async function supabaseApiFetch<T>(path: string, options: RequestInit = {
       { email: newEmail },
       emailRedirectTo ? { emailRedirectTo } : undefined,
     );
-    throwIfError(updErr);
+    if (updErr) {
+      if (updErr.message.toLowerCase().includes('rate limit')) {
+        throw new Error(
+          'Supabase email rate limit exceeded. Please wait a few minutes before requesting another email change, and check your inbox/spam for any verification email already sent.',
+        );
+      }
+      throw new Error(updErr.message);
+    }
 
     const isPending =
       Boolean(updated.user?.new_email) ||
@@ -263,7 +295,7 @@ export async function supabaseApiFetch<T>(path: string, options: RequestInit = {
       pendingVerification: true,
       currentEmail: authUser.email,
       newEmail,
-      message: `Verification email sent to ${newEmail}. Confirm the link in your inbox (and current email if required) before signing in with the new email.`,
+      message: `Verification email sent to ${newEmail}. Confirm the link in your inbox before signing in with the new email.`,
     } as T;
   }
 

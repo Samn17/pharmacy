@@ -6,7 +6,7 @@ import { CheckCircle2, Clock, Eye, EyeOff, KeyRound, Mail, Save, ShieldCheck } f
 import { toast } from 'sonner';
 import { apiFetch } from '@/lib/api';
 import { useAuth } from '@/components/providers';
-import { Badge, Button, Input, Label, Skeleton, Textarea } from '@/components/ui/primitives';
+import { Button, Input, Label, Skeleton, Textarea } from '@/components/ui/primitives';
 
 interface StoreSettingData {
   storeName: string;
@@ -44,6 +44,13 @@ export default function SettingsPage() {
   const [emailCurrentPassword, setEmailCurrentPassword] = useState('');
   const [showEmailPass, setShowEmailPass] = useState(false);
   const [emailStatus, setEmailStatus] = useState<ChangeEmailResult | null>(null);
+  const [emailCooldown, setEmailCooldown] = useState(0);
+
+  useEffect(() => {
+    if (emailCooldown <= 0) return;
+    const t = setTimeout(() => setEmailCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [emailCooldown]);
 
   // Account Settings: Change Password
   const [currentPassword, setCurrentPassword] = useState('');
@@ -99,6 +106,7 @@ export default function SettingsPage() {
         setNewEmail('');
         toast.success(res.message);
       } else {
+        setEmailCooldown(60);
         toast.info('Verification email sent — check your inbox to confirm.');
       }
       queryClient.invalidateQueries({ queryKey: ['auth', 'me'] });
@@ -234,21 +242,14 @@ export default function SettingsPage() {
       </form>
 
       {/* Admin Account Settings */}
-      <div className="glass-card rounded-2xl p-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
-            <ShieldCheck className="h-5 w-5 text-emerald-600" />
-            Account Settings
-          </h2>
-          <p className="text-xs text-slate-500">
-            Manage your admin sign-in email and password (separate from Store Contact Email).
-          </p>
-        </div>
-        {user?.email && (
-          <Badge variant="mint" className="text-xs">
-            Login Email: {user.email}
-          </Badge>
-        )}
+      <div className="glass-card rounded-2xl p-5">
+        <h2 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+          <ShieldCheck className="h-5 w-5 text-emerald-600" />
+          Account Settings
+        </h2>
+        <p className="text-xs text-slate-500">
+          Manage your admin sign-in email and password (separate from Store Contact Email).
+        </p>
       </div>
 
       {/* Change Login Email */}
@@ -267,7 +268,7 @@ export default function SettingsPage() {
               </p>
               <p className="text-amber-800">
                 Click the confirmation link sent to your inbox (and current email if required).
-                Until verified, continue signing in with <strong>{user?.email}</strong>.
+                Until verified, continue signing in with your current login email.
               </p>
             </div>
           </div>
@@ -314,9 +315,17 @@ export default function SettingsPage() {
         </div>
 
         <div className="flex justify-end">
-          <Button type="submit" disabled={changeEmailMutation.isPending} className="gap-1.5">
+          <Button
+            type="submit"
+            disabled={changeEmailMutation.isPending || emailCooldown > 0}
+            className="gap-1.5"
+          >
             <Mail className="h-4 w-4" />
-            {changeEmailMutation.isPending ? 'Updating Email...' : 'Update Login Email'}
+            {changeEmailMutation.isPending
+              ? 'Updating Email...'
+              : emailCooldown > 0
+                ? `Wait ${emailCooldown}s`
+                : 'Update Login Email'}
           </Button>
         </div>
       </form>
